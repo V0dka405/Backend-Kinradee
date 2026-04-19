@@ -711,10 +711,9 @@ app.get('/health', (req, res) => {
   res.json({ status: 'OK', timestamp: new Date().toISOString() });
 });
 
-// ─── Vercel Compatibility & Export ────────────────────────────
-// เปลี่ยนจากการ listen ตลอดเวลา เป็นการ export app เผื่อไว้ให้ Vercel
-if (process.env.NODE_ENV !== 'production') {
-  app.listen(PORT, () => console.log(`เข้าได้แล้วจ้า Server running on http://localhost:${PORT}`));
-}
+//RENDER RUNNING BACKEND ────────────────────────────
+app.listen(PORT, '0.0.0.0', () => {
+  console.log(`เข้าได้แล้วจ้า Server running on http://0.0.0.0:${PORT}`);
+});
 
 export default app;
