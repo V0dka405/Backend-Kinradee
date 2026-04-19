@@ -1,0 +1,35 @@
+{
+  "name": "kinraidee-backend",
+  "version": "1.0.0",
+  "description": "Modern Backend API for KinRaiDee Application",
+  "main": "index.js",
+  "type": "module",
+  "scripts": {
+    "start": "node index.js",
+    "dev": "node --watch index.js",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "engines": {
+    "node": "24.12.0"
+  },
+  "keywords": [
+    "node",
+    "express",
+    "mongodb",
+    "kinraidee"
+  ],
+  "author": "Saleephan",
+  "license": "ISC",
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "cloudinary": "^1.41.3",
+    "cors": "^2.8.6",
+    "dotenv": "^17.4.2",
+    "express": "^5.2.1",
+    "jsonwebtoken": "^9.0.3",
+    "mongodb": "^7.1.1",
+    "mongoose": "^9.4.1",
+    "multer": "^2.1.1",
+    "multer-storage-cloudinary": "^4.0.0"
+  }
+}
