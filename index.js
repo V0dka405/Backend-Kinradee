@@ -12,7 +12,6 @@ import { v2 as cloudinary } from 'cloudinary';
 import { CloudinaryStorage } from 'multer-storage-cloudinary';
 import multer from 'multer';
 
-// ดึง Models (ตรวจสอบว่าไฟล์ models/index.js ใช้ export แบบ ESM เช่นกัน)
 import { 
   Restaurant, User, Review, VideoReview, UserHistory, UserFavorite, Post
 } from './models/index.js'; 
@@ -31,6 +30,22 @@ app.use(express.json());
 mongoose.connect(process.env.MONGO_URI || 'mongodb://localhost:27017/kinraidee')
   .then(() => console.log('MongoDB connected ไม่มีปัญหา'))
   .catch(err => console.error('MongoDB error: เปิดเน็ตยัง', err));
+
+// ─── Helper: Sanitize Category ────────────────────────────────
+const VALID_CATEGORIES = ['Street Food', 'Noodles', 'Rice Dishes', 'Cafe', 'Japanese', 'Korean', 'Western', 'Dessert'];
+
+const sanitizeCategory = (cat) => {
+  if (!cat) return 'Street Food';
+  const found = VALID_CATEGORIES.find(c => c.toLowerCase() === cat.toLowerCase());
+  return found || 'Street Food';
+};
+
+// ─── Helper: Sanitize PriceLevel ─────────────────────────────
+const sanitizePriceLevel = (level) => {
+  const num = Number(level);
+  if ([1, 2, 3, 4].includes(num)) return num;
+  return 2; // default
+};
 
 // ─── Auth Middleware ──────────────────────────────────────────
 const authMiddleware = (req, res, next) => {
@@ -115,7 +130,6 @@ app.get('/api/users/me/review-count', authMiddleware, async (req, res) => {
     res.status(500).json({ message: err.message });
   }
 });
-// ─── Helper: Sanitize Category ─────────────────────────────────
 
 // ============================================================
 // RESTAURANT Routes
@@ -123,7 +137,6 @@ app.get('/api/users/me/review-count', authMiddleware, async (req, res) => {
 
 app.get('/api/restaurants', async (req, res) => {
   try {
-    // 1. เตรียมค่าและแปลง Data Type ให้ถูกต้อง
     const { category, priceLevel, lat, lng } = req.query;
     const page = parseInt(req.query.page) || 1;
     const limit = parseInt(req.query.limit) || 20;
@@ -132,11 +145,9 @@ app.get('/api/restaurants', async (req, res) => {
     const latitude = parseFloat(lat);
     const longitude = parseFloat(lng);
 
-    // 2. ถ้ามีพิกัดและ API Key ให้พยายามดึงจาก Google Places ก่อน
     if (process.env.GOOGLE_PLACES_API_KEY && !isNaN(latitude) && !isNaN(longitude)) {
       try {
         const apiKey = process.env.GOOGLE_PLACES_API_KEY;
-        // ใช้ keyword เพื่อความแม่นยำในการหาประเภทอาหาร
         let placeType = 'restaurant';
         if (category && category.toLowerCase() === 'cafe') {
             placeType = 'cafe';
@@ -156,8 +167,8 @@ app.get('/api/restaurants', async (req, res) => {
             name: place.name,
             rating: place.rating || 0,
             reviewCount: place.user_ratings_total || 0,
-            priceLevel: place.price_level || 0, // Google ให้ค่า 0-4
-            category: category || 'General',
+            priceLevel: place.price_level || 0,
+            category: sanitizeCategory(category), // ✅ sanitize แล้ว
             address: place.vicinity || '',
             location: {
               type: 'Point',
@@ -168,17 +179,14 @@ app.get('/api/restaurants', async (req, res) => {
               : ''
           }));
 
-          // กรองด้วย Price Level (ถ้าส่งมา)
           if (priceLevel) {
             googleRestaurants = googleRestaurants.filter(r => r.priceLevel === Number(priceLevel));
           }
 
-          // ทำ Pagination ใน Memory (เนื่องจาก Google API ส่งมาเป็น List ใหญ่)
           const total = googleRestaurants.length;
           const startIndex = (page - 1) * limit;
           const paginatedRestaurants = googleRestaurants.slice(startIndex, startIndex + limit);
 
-          // ถ้า Google มีข้อมูล ให้ return ทันที
           if (total > 0) {
             return res.json({ 
               source: 'google',
@@ -188,7 +196,6 @@ app.get('/api/restaurants', async (req, res) => {
               pages: Math.ceil(total / limit)
             });
           }
-          // ถ้า Google ได้ ZERO_RESULTS จะไหลลงไปหาใน Database ต่อข้างล่าง
         } else {
           console.error('Google API Status Error:', data.status, data.error_message);
         }
@@ -197,9 +204,8 @@ app.get('/api/restaurants', async (req, res) => {
       }
     }
 
-    // 3. ส่วนของ Fallback: ค้นหาใน MongoDB
     const query = {};
-    if (category) query.category = new RegExp(category, 'i'); // ใช้ Regex เพื่อให้หาแบบไม่สนตัวพิมพ์เล็กพิมพ์ใหญ่
+    if (category) query.category = new RegExp(category, 'i');
     if (priceLevel) query.priceLevel = Number(priceLevel);
 
     if (!isNaN(latitude) && !isNaN(longitude)) {
@@ -234,23 +240,8 @@ app.get('/api/restaurants', async (req, res) => {
 
 app.get('/api/restaurants/random-category', (req, res) => {
   try {
-    const categories = [
-      'Street Food', 
-      'Noodles',
-      'Rice Dishes',
-      'Cafe',
-      'Japanese',
-      'Korean', 
-      'Western', 
-      'Dessert',
-    ];
-
-    const randomCategory = categories[Math.floor(Math.random() * categories.length)];
-
-    res.json({
-      category: randomCategory
-    });
-
+    const randomCategory = VALID_CATEGORIES[Math.floor(Math.random() * VALID_CATEGORIES.length)];
+    res.json({ category: randomCategory });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -279,7 +270,7 @@ app.get('/api/restaurants/:id/reviews', async (req, res) => {
     if (!isValidMongoId) {
       const restaurant = await Restaurant.findOne({ externalId: restaurantId });
       if (!restaurant) {
-        return res.json([]); // No reviews yet for this external place
+        return res.json([]);
       }
       restaurantDocId = restaurant._id;
     }
@@ -294,16 +285,11 @@ app.get('/api/restaurants/:id/reviews', async (req, res) => {
   }
 });
 
-// ✅ FIXED: POST /api/restaurants/:id/reviews
-// - เพิ่มการตรวจสอบข้อมูล
-// - รองรับ Google Places API restaurants
-// - สร้าง temporary record สำหรับร้านใหม่
 app.post('/api/restaurants/:id/reviews', authMiddleware, async (req, res) => {
   try {
     const { rating, comment, restaurantData } = req.body;
     const restaurantId = req.params.id;
 
-    // ✅ Validation
     if (!rating || !comment || !comment.trim()) {
       return res.status(400).json({ 
         error: 'VALIDATION_ERROR',
@@ -318,13 +304,6 @@ app.post('/api/restaurants/:id/reviews', authMiddleware, async (req, res) => {
       });
     }
 
-    console.log('📝 Review request:', {
-      restaurantId,
-      rating,
-      userId: req.user.id,
-      commentLength: comment.length
-    });
-
     let restaurantDocId = restaurantId;
     const isValidMongoId = /^[0-9a-fA-F]{24}$/.test(restaurantId);
 
@@ -332,8 +311,6 @@ app.post('/api/restaurants/:id/reviews', authMiddleware, async (req, res) => {
       let restaurant = await Restaurant.findOne({ externalId: restaurantId });
       
       if (!restaurant) {
-        console.log('🏪 Creating temporary restaurant record for Google Place:', restaurantId);
-        
         let locationData = { type: 'Point', coordinates: [100.5, 13.5] };
         if (restaurantData?.location && restaurantData.location.lng && restaurantData.location.lat) {
           locationData = { type: 'Point', coordinates: [restaurantData.location.lng, restaurantData.location.lat] };
@@ -342,9 +319,9 @@ app.post('/api/restaurants/:id/reviews', authMiddleware, async (req, res) => {
         restaurant = await Restaurant.create({
           externalId: restaurantId,
           name: restaurantData?.name || 'Temporary Restaurant',
-          category: restaurantData?.category || 'Cafe',
+          category: sanitizeCategory(restaurantData?.category), // ✅ sanitize แล้ว
           address: restaurantData?.address || 'Google Places Location',
-          priceLevel: restaurantData?.priceLevel || 2,
+          priceLevel: sanitizePriceLevel(restaurantData?.priceLevel), // ✅ sanitize แล้ว
           rating: 0,
           reviewCount: 0,
           location: locationData
@@ -352,14 +329,12 @@ app.post('/api/restaurants/:id/reviews', authMiddleware, async (req, res) => {
       }
       restaurantDocId = restaurant._id;
     } else {
-      // Validate that the mongo ID actually exists
       const restaurant = await Restaurant.findById(restaurantDocId);
       if (!restaurant) {
         return res.status(404).json({ message: 'Restaurant not found in database' });
       }
     }
 
-    // ✅ สร้าง Review
     const review = await Review.create({
       restaurant: restaurantDocId,
       user: req.user.id,
@@ -368,13 +343,6 @@ app.post('/api/restaurants/:id/reviews', authMiddleware, async (req, res) => {
     });
 
     await review.populate('user', 'name avatarUrl');
-    
-    console.log('✅ Review created successfully:', {
-      reviewId: review._id,
-      restaurantId,
-      rating,
-      userId: req.user.id
-    });
 
     res.status(201).json({
       message: 'Review created successfully',
@@ -424,7 +392,6 @@ app.get('/api/users/me/favorites', authMiddleware, async (req, res) => {
       .populate('restaurant')
       .sort('-createdAt');
     
-    // Map to return full restaurant data
     const restaurantData = favorites.map(f => {
       if (f.restaurant) {
         return {
@@ -433,7 +400,7 @@ app.get('/api/users/me/favorites', authMiddleware, async (req, res) => {
           rating: f.restaurant.rating || 0,
           reviewCount: f.restaurant.reviewCount || 0,
           priceLevel: f.restaurant.priceLevel || 2,
-          category: f.restaurant.category || 'General',
+          category: f.restaurant.category || 'Street Food',
           address: f.restaurant.address || '',
           imageUrl: f.restaurant.imageUrl || 'https://picsum.photos/400',
           description: f.restaurant.description || '',
@@ -456,21 +423,14 @@ app.post('/api/users/me/favorites/:restaurantId', authMiddleware, async (req, re
     const { restaurantData } = req.body;
     
     let restaurantDocId = null;
-    
-    // Check if restaurantId is a valid MongoDB ObjectId
     const isValidMongoId = /^[0-9a-fA-F]{24}$/.test(restaurantId);
     
     if (isValidMongoId) {
-      // It's already a MongoDB ObjectId
       restaurantDocId = restaurantId;
     } else if (restaurantData) {
-      // It's an external ID (like Google Place ID) - need to create/find restaurant in DB
-      let restaurant = await Restaurant.findOne({ 
-        externalId: restaurantId 
-      });
+      let restaurant = await Restaurant.findOne({ externalId: restaurantId });
       
       if (!restaurant) {
-        // Try to find by name + address as fallback
         restaurant = await Restaurant.findOne({ 
           name: restaurantData.name, 
           address: restaurantData.address 
@@ -478,13 +438,9 @@ app.post('/api/users/me/favorites/:restaurantId', authMiddleware, async (req, re
       }
       
       if (!restaurant) {
-        // Create new restaurant record from external data
-        console.log('Creating new restaurant:', restaurantData.name);
-        
-        // Ensure location has valid coordinates
         let locationData = {
           type: 'Point',
-          coordinates: [100.5, 13.5] // Bangkok default
+          coordinates: [100.5, 13.5]
         };
         
         if (restaurantData.location && Array.isArray(restaurantData.location.coordinates)) {
@@ -501,16 +457,14 @@ app.post('/api/users/me/favorites/:restaurantId', authMiddleware, async (req, re
           name: restaurantData.name,
           rating: restaurantData.rating || 0,
           reviewCount: restaurantData.reviewCount || 0,
-          priceLevel: restaurantData.priceLevel || 2,
-          category: restaurantData.category || 'General',
+          priceLevel: sanitizePriceLevel(restaurantData.priceLevel), // ✅ sanitize แล้ว
+          category: sanitizeCategory(restaurantData.category),       // ✅ sanitize แล้ว
           address: restaurantData.address || '',
           imageUrl: restaurantData.imageUrl || '',
           description: restaurantData.description || '',
           location: locationData
         });
-        console.log('Restaurant created:', restaurant._id);
       } else {
-        // Update externalId if not set
         if (!restaurant.externalId) {
           restaurant.externalId = restaurantId;
           await restaurant.save();
@@ -521,21 +475,16 @@ app.post('/api/users/me/favorites/:restaurantId', authMiddleware, async (req, re
       return res.status(400).json({ message: 'Invalid restaurant ID or data' });
     }
     
-    // Check if favorite already exists
     const existing = await UserFavorite.findOne({ 
       user: req.user.id, 
       restaurant: restaurantDocId
     });
     
     if (existing) {
-      // Remove from favorites
-      console.log('Removing favorite');
       await existing.deleteOne();
       return res.json({ saved: false, message: 'Removed from favorites' });
     }
     
-    // Add to favorites
-    console.log('Adding favorite');
     await UserFavorite.create({ 
       user: req.user.id, 
       restaurant: restaurantDocId
@@ -570,12 +519,7 @@ app.post('/api/posts', authMiddleware, async (req, res) => {
     if (!title || !body) {
       return res.status(400).json({ message: 'Title and body are required' });
     }
-    const post = await Post.create({
-      user: req.user.id,
-      title,
-      body,
-      tag
-    });
+    const post = await Post.create({ user: req.user.id, title, body, tag });
     await post.populate('user', 'name avatarUrl');
     res.status(201).json(post);
   } catch (err) {
@@ -586,16 +530,10 @@ app.post('/api/posts', authMiddleware, async (req, res) => {
 app.delete('/api/posts/:id', authMiddleware, async (req, res) => {
   try {
     const post = await Post.findById(req.params.id);
-    
-    if (!post) {
-      return res.status(404).json({ message: 'Post not found' });
-    }
-
-    // Check if the user is the owner of the post
+    if (!post) return res.status(404).json({ message: 'Post not found' });
     if (post.user.toString() !== req.user.id) {
       return res.status(403).json({ message: 'Not authorized to delete this post' });
     }
-
     await post.deleteOne();
     res.json({ message: 'Post removed' });
   } catch (err) {
@@ -617,7 +555,7 @@ const storage = new CloudinaryStorage({
   cloudinary: cloudinary,
   params: {
     folder: 'kinraidee_videos',
-    resource_type: 'video', // ให้รู้ว่าเป็นวิดีโอ
+    resource_type: 'video',
     allowed_formats: ['mp4', 'mov', 'avi']
   }
 });
@@ -633,43 +571,36 @@ app.get('/api/videos', async (req, res) => {
       .limit(50);
     res.json(videos);
   } catch (err) {
-    console.error('Get videos error:', err);
     res.status(500).json({ message: err.message });
   }
 });
 
 app.post('/api/videos', authMiddleware, upload.single('video'), async (req, res) => {
   try {
-    if (!req.file) {
-      return res.status(400).json({ message: 'No video file provided' });
-    }
+    if (!req.file) return res.status(400).json({ message: 'No video file provided' });
     
     const { restaurantId, caption } = req.body;
-    
-    // Check if restaurant is valid (if provided)
     let restaurantDocId = null;
+
     if (restaurantId) {
       const isValidMongoId = /^[0-9a-fA-F]{24}$/.test(restaurantId);
       if (isValidMongoId) {
         restaurantDocId = restaurantId;
       } else {
         const restaurant = await Restaurant.findOne({ externalId: restaurantId });
-        if (restaurant) {
-          restaurantDocId = restaurant._id;
-        }
+        if (restaurant) restaurantDocId = restaurant._id;
       }
     }
     
     const videoReview = await VideoReview.create({
       user: req.user.id,
-      restaurant: restaurantDocId || null, // Optional if we just want a general food reel
+      restaurant: restaurantDocId || null,
       videoUrl: req.file.path,
-      publicId: req.file.filename, // Save public_id for deletion
+      publicId: req.file.filename,
       caption: caption || ''
     });
 
     await videoReview.populate('user', 'name avatarUrl');
-    
     res.status(201).json(videoReview);
   } catch (err) {
     console.error('Video upload error:', err);
@@ -680,28 +611,16 @@ app.post('/api/videos', authMiddleware, upload.single('video'), async (req, res)
 app.delete('/api/videos/:id', authMiddleware, async (req, res) => {
   try {
     const video = await VideoReview.findById(req.params.id);
-
-    if (!video) {
-      return res.status(404).json({ message: 'Video not found' });
-    }
-
-    // Check if the user is the owner of the video
+    if (!video) return res.status(404).json({ message: 'Video not found' });
     if (video.user.toString() !== req.user.id) {
       return res.status(403).json({ message: 'Not authorized to delete this video' });
     }
-
-    // Delete from Cloudinary if publicId exists
     if (video.publicId) {
-      console.log(`Deleting video from Cloudinary: ${video.publicId}`);
       await cloudinary.uploader.destroy(video.publicId, { resource_type: 'video' });
     }
-
-    // Delete from MongoDB
     await video.deleteOne();
-
     res.json({ message: 'Video removed successfully' });
   } catch (err) {
-    console.error('Video delete error:', err);
     res.status(500).json({ message: err.message });
   }
 });
@@ -711,7 +630,7 @@ app.get('/health', (req, res) => {
   res.json({ status: 'OK', timestamp: new Date().toISOString() });
 });
 
-//RENDER RUNNING BACKEND ────────────────────────────
+// ─── RENDER RUNNING BACKEND ───────────────────────────────
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`เข้าได้แล้วจ้า Server running on http://0.0.0.0:${PORT}`);
 });
